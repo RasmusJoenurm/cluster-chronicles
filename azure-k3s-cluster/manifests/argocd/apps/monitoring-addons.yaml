@@ -6,7 +6,7 @@ metadata:
 spec:
   project: gitops-galaxy
   source:
-    repoURL: https://github.com/RasmusJoenurm/sherlock-logs.git
+    repoURL: https://github.com/RasmusJoenurm/cluster-chronicles.git
     targetRevision: main
     path: azure-k3s-cluster/manifests/monitoring-addons
   destination:

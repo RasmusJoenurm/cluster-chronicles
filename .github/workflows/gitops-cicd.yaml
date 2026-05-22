@@ -69,7 +69,7 @@ jobs:
       - name: Ensure applications exist
         run: |
           argocd app create gitops-galaxy-root \
-            --repo https://github.com/RasmusJoenurm/sherlock-logs.git \
+            --repo https://github.com/RasmusJoenurm/cluster-chronicles.git \
             --path azure-k3s-cluster/manifests/argocd/apps \
             --dest-server https://kubernetes.default.svc \
             --dest-namespace argocd \

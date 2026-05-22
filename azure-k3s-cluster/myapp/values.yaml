@@ -59,7 +59,7 @@ frontend:
     targetCPUUtilizationPercentage: 70
 
 backend:
-  replicaCount: 2
+  replicaCount: 1
   image:
     repository: docker.io/rasmusjoenurm/backend
     pullPolicy: IfNotPresent

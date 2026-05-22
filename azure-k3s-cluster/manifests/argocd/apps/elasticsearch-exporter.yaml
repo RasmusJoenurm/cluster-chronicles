@@ -14,11 +14,20 @@ spec:
         es:
           uri: "https://elasticsearch-master.elastic.svc.cluster.local:9200"
           sslSkipVerify: true
-          existingSecret:
-            name: elastic-credentials
-            key:
-              username: username
-              password: password
+        extraEnv:
+          - name: ES_USERNAME
+            valueFrom:
+              secretKeyRef:
+                name: elastic-credentials
+                key: username
+          - name: ES_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: elastic-credentials
+                key: password
+        extraArgs:
+          - "--es.username=$(ES_USERNAME)"
+          - "--es.password=$(ES_PASSWORD)"
         serviceMonitor:
           enabled: true
           labels:

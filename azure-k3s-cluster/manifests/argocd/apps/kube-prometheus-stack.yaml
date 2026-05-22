@@ -95,6 +95,37 @@ spec:
                     annotations:
                       summary: "Elasticsearch cluster is unhealthy"
                       description: "Elasticsearch cluster {{ $labels.cluster }} status is {{ $labels.color }}."
+                  - alert: PodStuckPending
+                    expr: |
+                      kube_pod_status_phase{phase="Pending"} == 1
+                    for: 5m
+                    labels:
+                      severity: warning
+                    annotations:
+                      summary: "Pod stuck in Pending for more than 5 minutes"
+                      description: "Pod {{ $labels.pod }} in namespace {{ $labels.namespace }} has been in Pending state for more than 5 minutes."
+                  - alert: FilebeatDown
+                    expr: |
+                      kube_daemonset_status_number_ready{daemonset=~".*filebeat.*"} == 0
+                    for: 2m
+                    labels:
+                      severity: warning
+                    annotations:
+                      summary: "Filebeat DaemonSet has no ready pods"
+                      description: "Filebeat DaemonSet {{ $labels.daemonset }} in namespace {{ $labels.namespace }} has 0 ready pods — log collection has stopped."
+                  - alert: FilebeatDegraded
+                    expr: |
+                      (
+                        kube_daemonset_status_number_ready{daemonset=~".*filebeat.*"}
+                        /
+                        kube_daemonset_status_desired_number_scheduled{daemonset=~".*filebeat.*"}
+                      ) < 1
+                    for: 5m
+                    labels:
+                      severity: warning
+                    annotations:
+                      summary: "Filebeat DaemonSet has fewer ready pods than desired"
+                      description: "Filebeat {{ $labels.daemonset }} has {{ $value | humanizePercentage }} of desired pods ready — some nodes are missing log collection."
               - name: custom.advanced.rules
                 rules:
                   - alert: BackendHighLatencyP95

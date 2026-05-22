@@ -37,4 +37,12 @@ backend:
   replicaCount: 3
 
 ingress:
-  enabled: false
+  enabled: true
+  className: nginx
+  hosts:
+    # TODO: after cluster start, get the ingress-nginx LoadBalancer IP and set host to
+    # "myapp.<INGRESS_IP>.nip.io" for a real hostname.
+    # Empty host matches all traffic and works fine in the meantime.
+    - host: ""
+      backendPath: /api
+      frontendPath: /

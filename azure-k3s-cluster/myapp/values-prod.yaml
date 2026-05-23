@@ -2,7 +2,18 @@ namespace:
   name: app-prod
 
 externalSecrets:
-  enabled: false
+  enabled: true
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: vault-backend
+  remoteKeys:
+    host: myapp-prod/database
+    port: myapp-prod/database
+    database: myapp-prod/database
+    username: myapp-prod/database
+    password: myapp-prod/database
+    jwt: myapp-prod/app
 
 database:
   secretName: app-db-credentials
@@ -12,16 +23,10 @@ database:
     database: database
     username: username
     password: password
-  host: "cluster-maximum-snail-pg-prod.postgres.database.azure.com"
-  port: "5432"
-  name: "gitops"
-  username: "pgadmin"
-  password: "a7lvFzKl@LRa%T^5FicW!-Cs"
 
 appSecrets:
   keys:
     jwt: jwt_key
-  jwt_key: "prod-2b8d4f1a9e6c3b7d0f5a8e2c1b4d9f6a"
 
 frontend:
   image:

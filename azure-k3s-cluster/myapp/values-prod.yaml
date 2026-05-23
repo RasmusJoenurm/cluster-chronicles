@@ -29,6 +29,8 @@ frontend:
     tag: "1.0.9"
   replicaCount: 3
   backendBaseUrl: http://myapp-backend:8080
+  autoscaling:
+    enabled: true
 
 backend:
   image:

@@ -16,7 +16,10 @@ override.tf.json
 *_override.tf.json
 
 azure-k3s-cluster/backend.hcl
-IMPLEMENTATION_PLAN.md
+*.md
+!README.md
 project_descriptions_requirements/
+previous_project/
+breakdown/
 backend/.env
 backend/.env.test

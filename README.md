@@ -1,5 +1,7 @@
 # Cluster Chronicles
 
+> **Note on CI/CD:** The pipeline lives in `.github/workflows/` and uses GitHub Actions. The Gitea repo is the submission copy — the live CI/CD runs from [GitHub](https://github.com/RasmusJoenurm/cluster-chronicles). If you want to run the pipeline yourself, fork the GitHub repo, add the required secrets (see [CI/CD Pipeline](#cicd-pipeline) below), and pushes to `main` will trigger builds automatically.
+
 A full-stack Go + React application deployed on Azure Kubernetes Service (AKS) using a complete GitOps workflow. The project covers the full DevOps lifecycle — infrastructure as code, CI/CD, secret management, observability (metrics + logs + alerting), and horizontal scaling.
 
 Fair warning: there is quite a lot moving here. The setup is absolutely doable but it does require several tools installed, an Azure subscription, a Docker Hub account, and a bit of patience on the first run. Once it's up, everything is automated from that point on.

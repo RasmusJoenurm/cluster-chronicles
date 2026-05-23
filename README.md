@@ -1,136 +1,132 @@
-# Sherlock Logs
+# Cluster Chronicles
 
-A full-stack application running on Azure Kubernetes Service with a complete observability stack — metrics, logs, dashboards, and alerting — all managed through GitOps.
+A full-stack Go + React application deployed on Azure Kubernetes Service (AKS) using a complete GitOps workflow. The project covers the full DevOps lifecycle — infrastructure as code, CI/CD, secret management, observability (metrics + logs + alerting), and horizontal scaling.
 
-Fair warning up front: this project isn't a simple `docker compose up`. It spans Terraform, AKS, ArgoCD, Prometheus, Grafana, the ELK stack, and a Go/React application. If you're willing to work through it, everything below will get you there.
+Fair warning: there is quite a lot moving here. The setup is absolutely doable but it does require several tools installed, an Azure subscription, a Docker Hub account, and a bit of patience on the first run. Once it's up, everything is automated from that point on.
 
 ---
 
 ## What's in here
 
-The core idea is a Go + React app deployed across three environments (dev, staging, prod) on a single AKS cluster, with a full observability layer bolted on:
-
-- **Metrics path:** The app exposes a Prometheus endpoint. Prometheus scrapes it along with node and container metrics from the cluster. Grafana visualizes everything.
-- **Logging path:** Filebeat runs as a DaemonSet and ships all container logs to Logstash, which filters them and forwards to Elasticsearch. Kibana sits on top for querying and dashboards.
-- **Alerting:** Prometheus rules fire to Alertmanager, which sends Discord notifications. Logstash independently sends Discord messages when it sees ERROR/CRITICAL patterns in logs.
-- **GitOps:** ArgoCD watches this repository. Any change pushed to `main` gets reconciled to the cluster automatically. CI/CD builds images on GitHub Actions and triggers ArgoCD syncs.
-
-> **Repository note:** The submission copy of this project lives on Gitea (`gitea.kood.tech/rasmusjoenurm/sherlock-logs`), but **GitHub is the source of truth**. The CI/CD pipeline runs on GitHub Actions and ArgoCD is configured to pull from the GitHub URL. The Gitea copy is for review only — the pipeline will not run from there.
+| Layer | Technology |
+|---|---|
+| Application | Go (Fiber) backend, React frontend, PostgreSQL |
+| Container registry | Docker Hub |
+| Infrastructure | Azure AKS (single node), Azure PostgreSQL Flexible Server, Terraform |
+| GitOps / CD | ArgoCD + ArgoCD Image Updater |
+| CI | GitHub Actions |
+| Secret management | HCP Vault + External Secrets Operator |
+| Metrics | Prometheus + Grafana (kube-prometheus-stack) |
+| Logging | Elasticsearch + Filebeat + Logstash + Kibana (EFK) |
+| Log streaming | Loki + Promtail |
+| Alerting | Prometheus Alertmanager → Discord |
+| Log pattern alerts | Logstash → Discord |
+| Ingress | ingress-nginx (LoadBalancer on AKS) |
 
 ---
 
-## Data flow
+## Architecture overview
 
 ```
-                          ┌─────────────────────────────────────────────────┐
-                          │                   AKS Cluster                   │
-                          │                                                  │
-  GitHub ──push──▶ ArgoCD │  reconciles ──▶ Deployments / Services / CRDs  │
-                          │                                                  │
-  GitHub Actions          │  ┌─────────────────────────────────────────────┐│
-  (build + tag) ──────────┼─▶│  App (Go backend + React frontend)          ││
-                          │  │  ├── /api/prom_metrics  ◀── scrape           ││
-                          │  │  └── stdout/stderr logs ──▶ Filebeat         ││
-                          │  └─────────────────────────────────────────────┘│
-                          │                   │              │               │
-                          │           METRICS PATH     LOGGING PATH          │
-                          │                   │              │               │
-                          │                   ▼              ▼               │
-                          │  ┌──────────────────┐   ┌──────────────────┐    │
-                          │  │   Prometheus      │   │    Logstash      │    │
-                          │  │  (+ node-exporter │   │  filter: ERROR/  │    │
-                          │  │     + cAdvisor)   │   │  CRITICAL/5xx    │    │
-                          │  └────────┬──────────┘   └───────┬──────────┘    │
-                          │           │                       │              │
-                          │     ┌─────┴──────┐        ┌──────┴──────┐       │
-                          │     │  Grafana   │        │Elasticsearch│       │
-                          │     │ dashboards │        │   + Kibana  │       │
-                          │     └─────┬──────┘        └──────┬──────┘       │
-                          │           │                       │              │
-                          │     ┌─────┴──────┐               │ alert tag    │
-                          │     │Alertmanager│               │              │
-                          │     └─────┬──────┘               │              │
-                          └───────────┼───────────────────────┼─────────────┘
-                                      │                       │
-                                      ▼                       ▼
-                                  Discord                  Discord
-                               (threshold alerts)      (log pattern alerts)
+GitHub Actions (CI)
+  │  build + push images → Docker Hub
+  │  update image tags in values-dev.yaml → git push
+  ▼
+ArgoCD (GitOps)
+  │  watches this repo, syncs Helm charts to cluster
+  │  Image Updater watches Docker Hub for new tags
+  ▼
+AKS Cluster
+  ├── app-dev / app-staging / app-prod  (frontend + backend deployments)
+  ├── monitoring  (Prometheus, Grafana, Alertmanager, Loki)
+  ├── elastic     (Elasticsearch, Kibana, Logstash, Filebeat, ES exporter)
+  ├── external-secrets  (External Secrets Operator)
+  ├── ingress-nginx     (ingress controller, LoadBalancer)
+  └── argocd
+
+Metrics flow:   backend /api/prom_metrics → ServiceMonitor → Prometheus → Grafana
+Logging flow:   pod stdout → Filebeat → Logstash → Elasticsearch → Kibana
+                                      └→ Discord (on ERROR/Exception/5xx patterns)
+Alerting flow:  Prometheus rules → Alertmanager → Discord
+Secret flow:    HCP Vault → ExternalSecrets → K8s Secret → pod env vars
 ```
 
 ---
 
 ## Prerequisites
 
-You'll need these installed locally:
-
-- [Azure CLI](https://learn.microsoft.com/en-us/cli/azure/install-azure-cli) — logged in with `az login`
+- [Azure CLI](https://docs.microsoft.com/en-us/cli/azure/install-azure-cli) — logged in with `az login`
 - [Terraform](https://developer.hashicorp.com/terraform/install) >= 1.5
 - [kubectl](https://kubernetes.io/docs/tasks/tools/)
 - [ArgoCD CLI](https://argo-cd.readthedocs.io/en/stable/cli_installation/)
-- [Helm](https://helm.sh/docs/intro/install/)
-- An Azure subscription with enough credits to run AKS + two PostgreSQL servers for however long you need. Azure gives [€100 free credits to students](https://azure.microsoft.com/en-us/free/students/) — worth checking if you qualify before putting a card down.
-- A Discord server where you can create a webhook (Server Settings → Integrations → Webhooks)
-- A Docker Hub account for the CI/CD pipeline to push images to
-- A GitHub repository with Actions enabled (fork this repo or mirror it)
+- [Helm](https://helm.sh/docs/intro/install/) >= 3
+- Docker Hub account (credentials stored as GitHub Actions secrets)
+- GitHub repo (this one) with Actions enabled
+- Discord webhook URL for alerts
+- HCP Vault instance with ngrok tunnel running locally (for ExternalSecrets)
 
 ---
 
-## Setting it up
+## Setup
 
-> Everything below uses your own Azure subscription, Docker Hub account, and Discord webhook. None of the credentials from the original deployment are reusable — Terraform generates fresh passwords on each apply, and secrets are never committed to the repository. You'll be setting up your own isolated instance.
+### 1. Terraform — provision infrastructure
 
-### 1. Provision the infrastructure
-
-The AKS cluster, PostgreSQL servers, storage, and Key Vault are all managed with Terraform.
+The Terraform config lives in `azure-k3s-cluster/`. It provisions: AKS cluster, Azure PostgreSQL Flexible Server (dev + prod), storage account for logs, and deploys ArgoCD via Helm.
 
 ```bash
 cd azure-k3s-cluster
 
-# Set up remote state backend (Azure Storage)
+# Copy the backend config example and fill in your Azure storage details
 cp backend.hcl.example backend.hcl
-# Fill in your storage account details in backend.hcl, then:
+
 terraform init -backend-config=backend.hcl
-
-# Review what Terraform will create
-terraform plan -var="discord_webhook_url=https://discord.com/api/webhooks/YOUR_ID/YOUR_TOKEN"
-
-# Apply — this takes about 10 minutes
-terraform apply -var="discord_webhook_url=https://discord.com/api/webhooks/YOUR_ID/YOUR_TOKEN"
+terraform apply -var="discord_webhook_url=<your-discord-webhook-url>"
 ```
 
-Once it completes, grab your kubeconfig:
+This takes around 10–15 minutes. Go make a coffee.
+
+### 2. Get kubeconfig
 
 ```bash
-az aks get-credentials --resource-group rg-aware-moray --name cluster-maximum-snail
-kubectl get nodes  # wait until status is Ready
+az aks get-credentials --resource-group rg-aware-moray --name cluster-maximum-snail --overwrite-existing
+kubectl get nodes
 ```
 
-### 2. Connect to ArgoCD
+Wait until the node shows `Ready` before proceeding.
 
-ArgoCD is deployed inside the cluster without a public LoadBalancer, so you access it through a port-forward:
+### 3. Connect to ArgoCD
+
+ArgoCD runs as ClusterIP (no external LoadBalancer), so you need a port-forward:
 
 ```bash
 kubectl port-forward svc/argocd-server -n argocd 8080:443 &
 
-argocd login localhost:8080 --insecure --username admin \
-  --password "$(kubectl get secret argocd-initial-admin-secret -n argocd \
-    -o jsonpath='{.data.password}' | base64 -d)"
+argocd login localhost:8080 --insecure \
+  --username admin \
+  --password "$(kubectl get secret argocd-initial-admin-secret -n argocd -o jsonpath='{.data.password}' | base64 -d)"
 ```
 
-Keep the port-forward running in the background while you work.
+### 4. One-time secrets
 
-### 3. Create one-time secrets
+These secrets are never committed to git. They persist through cluster stop/start cycles — you only need to create them once per fresh cluster.
 
-These secrets are not stored in git. You need to create them once per cluster. If you destroy and recreate the cluster, run these again.
-
-**Alertmanager Discord config** (pulls the webhook URL from the Terraform-created secret):
-
+**Check what's already there:**
 ```bash
-bash scripts/create-alertmanager-secret.sh
+kubectl get secret grafana-admin-secret -n monitoring 2>/dev/null && echo "EXISTS" || echo "MISSING"
+kubectl get secret elastic-credentials -n elastic 2>/dev/null && echo "EXISTS" || echo "MISSING"
+kubectl get secret alertmanager-discord-config -n monitoring 2>/dev/null && echo "EXISTS" || echo "MISSING"
+kubectl get secret vault-token -n external-secrets 2>/dev/null && echo "EXISTS" || echo "MISSING"
 ```
 
-**Elasticsearch credentials** (for Logstash and the ES exporter to authenticate):
+**Grafana admin password:**
+```bash
+kubectl create secret generic grafana-admin-secret \
+  --from-literal=admin-user=admin \
+  --from-literal=admin-password=<your-grafana-password> \
+  -n monitoring
+```
 
+**Elasticsearch credentials** (wait until the ES pod is Running first):
 ```bash
 ELASTIC_PASSWORD=$(kubectl get secret elasticsearch-master-credentials -n elastic \
   -o jsonpath='{.data.password}' | base64 -d)
@@ -141,24 +137,35 @@ kubectl create secret generic elastic-credentials \
   -n elastic
 ```
 
-**Fix Elasticsearch replica count** — single-node ES goes yellow when any index has replicas > 0, which blocks the readiness probe. Run this once after ES is up:
+**Alertmanager Discord config:**
+```bash
+# First create the logstash webhook secret (used by both Logstash and Alertmanager):
+kubectl create secret generic logstash-alert-webhook -n elastic \
+  --from-literal=url="<your-discord-webhook-url>"
 
+# Then generate the full Alertmanager config secret:
+bash scripts/create-alertmanager-secret.sh
+```
+
+**Vault token** (for ExternalSecrets to pull app credentials from HCP Vault):
+```bash
+kubectl create secret generic vault-token \
+  --from-literal=vault-token=<your-hcp-vault-token> \
+  -n external-secrets
+```
+
+Before this works, make sure your ngrok tunnel is running and the Vault paths are populated — see [Secret Management](#secret-management) below.
+
+**Fix Elasticsearch single-node index replicas** (single-node clusters go yellow otherwise — the readiness probe requires green):
 ```bash
 kubectl exec -n elastic elasticsearch-master-0 -- curl -sk \
   -u "elastic:$ELASTIC_PASSWORD" \
   -X PUT "https://localhost:9200/*/_settings" \
   -H "Content-Type: application/json" \
   -d '{"index.number_of_replicas":0}'
-
-# Also set a default template so new indices don't create replicas either:
-kubectl exec -n elastic elasticsearch-master-0 -- curl -sk \
-  -u "elastic:$ELASTIC_PASSWORD" \
-  -X PUT "https://localhost:9200/_template/no-replicas" \
-  -H "Content-Type: application/json" \
-  -d '{"index_patterns":["*"],"settings":{"number_of_replicas":0}}'
 ```
 
-### 4. Sync the apps
+### 5. Bootstrap ArgoCD apps
 
 ```bash
 argocd app sync argocd-bootstrap
@@ -167,158 +174,199 @@ argocd app sync kube-prometheus-stack
 argocd app sync kibana monitoring-addons elasticsearch-exporter
 ```
 
-> **Note on Kibana:** The 8.5.1 Helm chart has an unfixed bug where the pre-install hook fails on re-syncs with a 409 conflict. The Kibana ArgoCD app intentionally has auto-sync disabled to prevent this loop. Kibana only needs a manual sync on first deploy — after that it stays up.
-
-Check that everything came up:
+After this, ArgoCD auto-sync takes over. All apps should be `Synced + Healthy` within a few minutes.
 
 ```bash
 argocd app list
-kubectl get pods -n monitoring
-kubectl get pods -n elastic
 ```
 
-All pods should be `Running`. The `kibana-dashboard-import` job should show `Completed`.
+### 6. Update Ingress hostname (optional but recommended)
 
-### 5. Set up Docker Hub and GitHub Actions
-
-For CI/CD to work, add these secrets to your GitHub repository (Settings → Secrets → Actions):
-
-| Secret | Value |
-|--------|-------|
-| `DOCKERHUB_USERNAME` | Your Docker Hub username |
-| `DOCKERHUB_TOKEN` | Docker Hub access token |
-| `ARGOCD_SERVER` | ArgoCD address (e.g. `localhost:8080` if using port-forward, or use an LB IP if you configure one) |
-| `ARGOCD_AUTH_TOKEN` | ArgoCD API token |
-
-Also create the image pull secret in each app namespace:
+Once the ingress-nginx controller is up, grab its LoadBalancer IP and update `values-prod.yaml`:
 
 ```bash
-for ns in app-dev app-staging app-prod; do
-  kubectl create secret docker-registry dockerhub-regcred \
-    --docker-server=https://index.docker.io/v1/ \
-    --docker-username="YOUR_DOCKERHUB_USERNAME" \
-    --docker-password="YOUR_DOCKERHUB_TOKEN" \
-    --namespace "$ns"
-done
+kubectl get svc ingress-nginx-controller -n ingress-nginx
 ```
+
+Then in `azure-k3s-cluster/myapp/values-prod.yaml`, replace the empty host with:
+```yaml
+- host: "myapp.<INGRESS_IP>.nip.io"
+```
+
+Without this, the Ingress matches all traffic by hostname — it still works, just without a clean URL.
 
 ---
 
 ## Accessing the tools
 
-Everything runs inside the cluster — use port-forwards to reach the UIs locally.
+All tooling runs as ClusterIP. Use port-forwards to access them locally.
 
-### Grafana
-
+**Grafana** (metrics dashboards):
 ```bash
 kubectl port-forward svc/kube-prometheus-stack-grafana 3000:80 -n monitoring
+# http://localhost:3000
+# Credentials: admin / <password from grafana-admin-secret>
 ```
 
-Open `http://localhost:3000` — username `admin`, password `gitopsgalaxygrafana`.
+Three dashboards are pre-loaded: Cluster Performance, Pod and Container, Application Performance.
 
-Three dashboards are provisioned automatically:
-
-| Dashboard | What it shows |
-|-----------|---------------|
-| **VM Performance** | Node CPU %, memory %, disk I/O, network traffic |
-| **Docker Container Performance** | Container CPU/memory usage, restart counts, memory % of limit |
-| **Application Performance** | HTTP request rate, error rate, p50/p95/p99 latency, `active_user_registrations_total` |
-
-### Prometheus
-
+**Prometheus** (raw metrics + alert rules):
 ```bash
 kubectl port-forward svc/kube-prometheus-stack-prometheus 9090:9090 -n monitoring
+# http://localhost:9090
+# Alert rules: http://localhost:9090/alerts
 ```
 
-Open `http://localhost:9090`. The Alerts tab shows all configured rules. The custom application metric lives at:
-
-```
-active_user_registrations_total
-```
-
-### Kibana
-
+**Kibana** (log dashboards):
 ```bash
 kubectl port-forward svc/kibana-kibana 5601:5601 -n elastic
+# http://localhost:5601  ← note: HTTP not HTTPS (Kibana 8.x serves HTTP on 5601)
+# Credentials: elastic / <password from elasticsearch-master-credentials secret>
 ```
 
-Open `http://localhost:5601` — username `elastic`, password from:
+Three dashboards are imported automatically on first sync: Cluster Logs, Application Logs, Pod and Container Logs.
 
+> **Note on Kibana auto-sync:** Kibana does not have automated ArgoCD sync enabled. This is intentional — the Kibana 8.5.1 Helm chart has a known bug where the pre-install hook returns 409 on every re-sync, breaking the deployment. If you ever need to redeploy Kibana manually: `argocd app sync kibana --force`.
+
+**ArgoCD UI:**
 ```bash
-kubectl get secret elasticsearch-master-credentials -n elastic \
-  -o jsonpath='{.data.password}' | base64 -d
+kubectl port-forward svc/argocd-server -n argocd 8080:443 &
+# https://localhost:8080
 ```
-
-Three dashboards are imported automatically:
-
-| Dashboard | Index pattern | What it shows |
-|-----------|---------------|---------------|
-| **System Logs Dashboard** | `logstash-*` | Node-level system logs |
-| **Application Logs Dashboard** | `logstash-*` | Backend and frontend container logs |
-| **Docker Logs Dashboard** | `logstash-*` | All container stdout/stderr by namespace and pod |
 
 ---
 
-## Alerts
+## Alert rules
 
-All threshold alerts go to Discord via Alertmanager. Logstash sends a separate notification when it sees `ERROR`, `Exception`, `CRITICAL`, `Failed password`, `authentication failed`, or HTTP 5xx in any container log.
+### Mandatory
 
-### Threshold alerts (Prometheus → Alertmanager → Discord)
+| Alert | Condition | Severity |
+|---|---|---|
+| `NodeCPUHighUsage` | Node CPU > 80% for 5 min | critical |
+| `NodeDiskLow` | Node disk available < 20% | critical |
+| `NodeMemoryHighUsage` | Node memory > 90% for 5 min | critical |
+| `ContainerRestartingFrequently` | Container restarts > 3 in 15 min | warning |
+| `ContainerMemoryLimitHigh` | Container memory > 80% of limit for 5 min | warning |
+| `InstanceDown` | Any scrape target unreachable for 1 min | critical |
+| `ElasticsearchClusterNotHealthy` | ES cluster status yellow or red for 5 min | critical |
+| `PodStuckPending` | Pod in Pending state for > 5 min | warning |
+| `FilebeatDown` | Filebeat DaemonSet has 0 ready pods for 2 min | warning |
+| `FilebeatDegraded` | Filebeat has fewer ready pods than desired for 5 min | warning |
 
-| Alert | Trigger | Severity |
-|-------|---------|----------|
-| NodeCPUHighUsage | CPU > 80% for 5 minutes | critical |
-| NodeMemoryHighUsage | Memory > 90% for 5 minutes | critical |
-| NodeDiskLow | Disk < 20% free for 5 minutes | critical |
-| ContainerRestartingFrequently | Container restarts > 3 in 15 minutes | warning |
-| ContainerMemoryLimitHigh | Container memory > 80% of its limit | warning |
-| InstanceDown | Any scrape target unreachable for 1 minute | critical |
-| ElasticsearchClusterNotHealthy | ES cluster yellow or red for 5 minutes | critical |
+### Advanced
 
-To simulate CPU pressure for testing:
+| Alert | Condition |
+|---|---|
+| `BackendHighLatencyP95` | Backend p95 latency > 1s for 5 min |
+| `BackendErrorRateHigh` | Backend 5xx error rate > 5% for 3 min |
+| `PodMemoryPressureAndRestarts` | Memory > 85% of limit AND > 2 restarts in 10 min |
+| `SustainedPodCPUHigh` | Pod CPU > 0.8 cores for 10 min |
 
-```bash
-kubectl run stress-test --image=progrium/stress --restart=Never -- \
-  --cpu 4 --timeout 360s
+All alerts route to Discord via Alertmanager. Critical and warning channels are separate receivers. Additionally, Logstash fires Discord notifications directly when log lines match ERROR, Exception, CRITICAL, or HTTP 5xx patterns.
+
+---
+
+## CI/CD pipeline
+
+Push to `main` triggers the GitHub Actions workflow (`.github/workflows/gitops-cicd.yaml`):
+
+1. **Build and push** — builds frontend and backend Docker images, tags them `1.0.<run_number>`, pushes to Docker Hub
+2. **Update dev** — commits the new image tags to `values-dev.yaml`, pushes to git
+3. **Deploy dev** — ArgoCD CLI syncs `myapp-dev`, waits for healthy. Rolls back automatically on failure.
+4. **Promote to prod** *(requires manual approval in GitHub Environments)* — updates `values-prod.yaml` with the same tag
+5. **Deploy prod** — ArgoCD syncs `myapp-prod`, waits for healthy. Rolls back on failure.
+
+ArgoCD Image Updater also watches Docker Hub independently and can update image tags in `values-dev.yaml` directly without a CI run.
+
+**GitHub Actions secrets required:**
+
+| Secret | Purpose |
+|---|---|
+| `DOCKERHUB_USERNAME` | Docker Hub login |
+| `DOCKERHUB_TOKEN` | Docker Hub push token |
+| `ARGOCD_SERVER` | ArgoCD server address (IP:port) |
+| `ARGOCD_AUTH_TOKEN` | ArgoCD admin password |
+
+---
+
+## Secret management
+
+App credentials (database host, username, password, JWT signing key) are never stored in git. The flow is:
+
+```
+HCP Vault (source of truth)
+  └── External Secrets Operator (syncs on 1h interval)
+        └── Kubernetes Secret (app-db-credentials)
+              └── Pod env vars (POSTGRES_SERVER_HOST, POSTGRES_PASSWORD, JWT_KEY, ...)
 ```
 
-### Advanced alerts (trend + combination)
+Vault paths follow this structure per environment:
 
-| Alert | What triggers it |
-|-------|-----------------|
-| BackendHighLatencyP95 | p95 response time > 1s for 5 minutes |
-| BackendErrorRateHigh | 5xx error rate > 5% for 3 minutes |
-| PodMemoryPressureAndRestarts | Pod memory > 85% of limit AND > 2 restarts in 10 minutes |
-| SustainedPodCPUHigh | Pod CPU > 0.8 cores sustained for 10 minutes |
+| Environment | Database secrets | App secrets |
+|---|---|---|
+| dev | `secret/data/myapp-dev/database` | `secret/data/myapp-dev/app` |
+| staging | `secret/data/myapp-staging/database` | `secret/data/myapp-staging/app` |
+| prod | `secret/data/myapp-prod/database` | `secret/data/myapp-prod/app` |
+
+Each `database` path should contain keys: `host`, `port`, `database`, `username`, `password`. Each `app` path should contain: `jwt_key`.
+
+The ClusterSecretStore (`azure-k3s-cluster/manifests/argocd/vault-clustersecretstore.yaml`) connects to Vault via an ngrok tunnel. The tunnel must be running locally whenever the cluster is active and needs to refresh secrets. The Vault token is stored in a K8s secret (`vault-token` in `external-secrets` namespace) — see setup step 4.
+
+To rotate a secret: update the value in Vault. The ExternalSecret will pick up the change within the refresh interval (1 hour), or you can force it:
+```bash
+kubectl annotate externalsecret app-db-credentials -n app-prod \
+  force-sync=$(date +%s) --overwrite
+```
+
+---
+
+## Persistent storage
+
+The app Helm chart includes a PVC template (`azure-k3s-cluster/myapp/templates/pvc.yaml`) enabled in prod. It demonstrates defining PVCs at the Helm chart level — AKS automatically provisions the backing PV via the Azure Disk CSI driver when the claim is created (no manual PV creation needed).
+
+For a live example of dynamic volume provisioning in action, look at Elasticsearch: its StatefulSet uses `volumeClaimTemplates`, which creates and binds PVCs automatically when the pod starts. You can inspect these with:
+
+```bash
+kubectl get pvc -n elastic
+```
 
 ---
 
 ## Application endpoints
 
-The Go backend exposes:
-
-| Endpoint | Method | Description |
-|----------|--------|-------------|
-| `/api/ping` | GET | Health check |
-| `/api/session` | GET | Get current session |
-| `/api/login` | POST | Login with `{email, password}` |
-| `/api/register` | POST | Register with `{email, password, name}` |
-| `/api/prom_metrics` | GET | Prometheus metrics scrape target |
+| Endpoint | Method | Body | Description |
+|---|---|---|---|
+| `/api/ping` | GET | — | health check |
+| `/api/health` | GET | — | readiness check |
+| `/api/prom_metrics` | GET | — | Prometheus metrics |
+| `/api/session` | GET | — | get current session |
+| `/api/login` | POST | `{ email, password }` | login |
+| `/api/register` | POST | `{ email, password, name }` | register |
 
 ---
 
-## Cost and teardown
+## Stopping and starting the cluster
 
-Running the full stack costs roughly €16/day on Azure. Stop everything before closing your laptop:
-
+**Stop everything** (run before closing your laptop — the cluster burns money when idle):
 ```bash
 az postgres flexible-server stop --resource-group rg-aware-moray --name cluster-maximum-snail-pg-dev
 az postgres flexible-server stop --resource-group rg-aware-moray --name cluster-maximum-snail-pg-prod
 az aks stop --resource-group rg-aware-moray --name cluster-maximum-snail
 ```
 
-When you're done for good:
+**Start everything:**
+```bash
+az postgres flexible-server start --resource-group rg-aware-moray --name cluster-maximum-snail-pg-dev
+az postgres flexible-server start --resource-group rg-aware-moray --name cluster-maximum-snail-pg-prod
+az aks start --resource-group rg-aware-moray --name cluster-maximum-snail
 
+# Refresh kubeconfig after start:
+az aks get-credentials --resource-group rg-aware-moray --name cluster-maximum-snail --overwrite-existing
+```
+
+After starting, wait for nodes to be `Ready`, reconnect ArgoCD CLI (port-forward again), and verify all pods are healthy before using the cluster.
+
+**Teardown:**
 ```bash
 cd azure-k3s-cluster
 terraform destroy -var="discord_webhook_url=x"
@@ -326,35 +374,6 @@ terraform destroy -var="discord_webhook_url=x"
 
 ---
 
-## Secret management
+## Cost
 
-Sensitive runtime values are pulled from HashiCorp Vault (HCP) via the External Secrets operator — no passwords or tokens are committed to this repository. The secrets flow is:
-
-```
-HCP Vault ──▶ External Secrets operator ──▶ Kubernetes Secrets ──▶ Pods
-```
-
-To import secrets into Vault for a fresh setup, copy the example file and fill it in:
-
-```bash
-cp azure-k3s-cluster/scripts/hcp-vault-secrets.example.json \
-   azure-k3s-cluster/scripts/hcp-vault-secrets.json
-```
-
-Then set `VAULT_ADDR` and `VAULT_TOKEN` and run the import script.
-
----
-
-## Starting back up after a stop
-
-After `az aks start`, the cluster comes back up with all pods re-scheduled automatically through ArgoCD. The only thing that doesn't persist through stop/start is the ArgoCD CLI session:
-
-```bash
-az aks get-credentials --resource-group rg-aware-moray --name cluster-maximum-snail --overwrite-existing
-kubectl port-forward svc/argocd-server -n argocd 8080:443 &
-argocd login localhost:8080 --insecure --username admin \
-  --password "$(kubectl get secret argocd-initial-admin-secret -n argocd \
-    -o jsonpath='{.data.password}' | base64 -d)"
-```
-
-Kubernetes secrets persist through stop/start cycles, so you don't need to recreate them.
+Running cost is roughly €14–16/day when the cluster is active. Stop everything when not in use. The main cost drivers are the AKS VM and the PostgreSQL servers — particularly the prod PostgreSQL if HA mode is enabled.

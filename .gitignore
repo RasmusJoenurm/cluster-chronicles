@@ -18,6 +18,7 @@ override.tf.json
 azure-k3s-cluster/backend.hcl
 *.md
 !README.md
+!REQUIREMENTS.md
 project_descriptions_requirements/
 previous_project/
 breakdown/

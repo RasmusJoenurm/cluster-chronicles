@@ -35,6 +35,8 @@ backend:
     repository: docker.io/rasmusjoenurm/backend
     tag: "1.0.9"
   replicaCount: 3
+  persistence:
+    enabled: true
 
 ingress:
   enabled: true

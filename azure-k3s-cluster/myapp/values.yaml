@@ -90,6 +90,10 @@ backend:
     minReplicas: 2
     maxReplicas: 6
     targetCPUUtilizationPercentage: 70
+  persistence:
+    enabled: false
+    size: 1Gi
+    storageClassName: ""
   appConfig:
     logLevel: info
 

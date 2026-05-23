@@ -12,7 +12,15 @@ spec:
     helm:
       values: |
         grafana:
-          adminPassword: "gitopsgalaxygrafana"
+          # Password is read from a manually created secret (not committed to git).
+          # One-time setup: kubectl create secret generic grafana-admin-secret \
+          #   --from-literal=admin-user=admin \
+          #   --from-literal=admin-password=<your-password> \
+          #   -n monitoring
+          admin:
+            existingSecret: grafana-admin-secret
+            userKey: admin-user
+            passwordKey: admin-password
           ingress:
             enabled: false
           additionalDataSources:
